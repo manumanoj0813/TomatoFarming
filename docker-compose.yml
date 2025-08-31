@@ -1,0 +1,151 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: tomato-farming-db
+    environment:
+      POSTGRES_DB: tomato_farming
+      POSTGRES_USER: tomato_user
+      POSTGRES_PASSWORD: tomato_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backend/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - tomato-farming-network
+    restart: unless-stopped
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: tomato-farming-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - tomato-farming-network
+    restart: unless-stopped
+
+  # Backend API
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: tomato-farming-backend
+    environment:
+      - DATABASE_URL=postgresql://tomato_user:tomato_password@postgres:5432/tomato_farming
+      - REDIS_URL=redis://redis:6379
+      - OPENWEATHER_API_KEY=${OPENWEATHER_API_KEY}
+      - TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID}
+      - TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN}
+      - MSG91_API_KEY=${MSG91_API_KEY}
+      - SECRET_KEY=${SECRET_KEY:-your-secret-key-here}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - model_storage:/app/models
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - tomato-farming-network
+    restart: unless-stopped
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Frontend Application
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: tomato-farming-frontend
+    environment:
+      - VITE_API_BASE_URL=http://localhost:8000
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      - backend
+    networks:
+      - tomato-farming-network
+    restart: unless-stopped
+    command: npm run dev
+
+  # Nginx Reverse Proxy (Optional)
+  nginx:
+    image: nginx:alpine
+    container_name: tomato-farming-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./nginx/ssl:/etc/nginx/ssl
+    depends_on:
+      - backend
+      - frontend
+    networks:
+      - tomato-farming-network
+    restart: unless-stopped
+
+  # Celery Worker for Background Tasks (Optional)
+  celery-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: tomato-farming-celery
+    environment:
+      - DATABASE_URL=postgresql://tomato_user:tomato_password@postgres:5432/tomato_farming
+      - REDIS_URL=redis://redis:6379
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+    volumes:
+      - ./backend:/app
+      - model_storage:/app/models
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - tomato-farming-network
+    restart: unless-stopped
+    command: celery -A app.celery_app worker --loglevel=info
+
+  # Celery Beat for Scheduled Tasks (Optional)
+  celery-beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: tomato-farming-celery-beat
+    environment:
+      - DATABASE_URL=postgresql://tomato_user:tomato_password@postgres:5432/tomato_farming
+      - REDIS_URL=redis://redis:6379
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+    volumes:
+      - ./backend:/app
+      - model_storage:/app/models
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - tomato-farming-network
+    restart: unless-stopped
+    command: celery -A app.celery_app beat --loglevel=info
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  model_storage:
+    driver: local
+
+networks:
+  tomato-farming-network:
+    driver: bridge
